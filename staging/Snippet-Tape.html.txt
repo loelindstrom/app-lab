@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Record short voice clips and play them in sequence.">
+<title>Snippet Tape</title>
+<meta name="theme-color" content="#b74532">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--paper:#faf9f6;--ink:#202623;--muted:#646965;--line:#deded9;--brand:#ac3927;--surface:white}
+@media(prefers-color-scheme:dark){:root{--paper:#171918;--ink:#f7f6f1;--muted:#afb8b1;--line:#383d39;--brand:#ff9883;--surface:#222623}}
+body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.45 system-ui,sans-serif}
+main{max-width:640px;margin:auto;height:100dvh;display:flex;flex-direction:column}
+header,footer{padding:18px 16px;flex:none}
+header{border-bottom:1px solid var(--line);background:var(--surface)}
+footer{border-top:1px solid var(--line);padding-bottom:max(16px,env(safe-area-inset-bottom))}
+h1{font-size:20px;margin:0;overflow-wrap:anywhere}
+p{margin:0}
+small,output{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.between{justify-content:space-between}
+button,select,input{font:inherit;color:inherit;min-width:0}
+button,select{cursor:pointer;background:transparent;border:0;border-radius:8px;min-height:44px;padding:0 10px;font-size:14px;font-weight:600}
+button:disabled,select:disabled{opacity:.42;cursor:default}
+button:hover:not(:disabled),button[aria-pressed=true]{background:var(--line)}
+.primary,.primary:hover:not(:disabled){background:var(--ink);color:var(--paper);flex:1}
+.record,.record:hover:not(:disabled){background:#b93726;color:white;min-height:50px}
+input[type=range]{width:100%;margin:12px 0;accent-color:var(--brand);height:24px}
+select,input[type=text]{border:1px solid var(--line);background:var(--surface);padding:8px;border-radius:8px}
+#list{overflow:auto;min-height:0;flex:1;padding:0 16px}
+article{padding:10px 0;border-bottom:1px solid var(--line)}
+article .name{flex:1;text-align:left;overflow-wrap:anywhere;padding:0}
+article.active .name,.danger,#error{color:var(--brand)}
+article .row{gap:3px}
+article button{min-width:41px}
+#empty{text-align:center;padding:32px 10px;color:var(--muted)}
+#error{font-size:14px;max-height:6rem;overflow:auto}
+dialog{background:var(--surface);color:inherit;border:1px solid var(--line);width:min(92%,360px);border-radius:8px;margin:10vh auto;padding:20px}
+dialog::backdrop{background:#0006}
+dialog input{width:100%;margin:14px 0}
+#bar{padding:8px 0 0}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="row between"><h1 id="title">Your playlist</h1><output id="time">0:00 / 0:00</output></div>
+<input type="range" min="0" max="1000" value="0" aria-label="Seek" id="seek" disabled>
+<div class="row">
+<button id="prev">Prev</button><button id="play" class="primary">Play all</button><button id="next">Next</button>
+</div>
+<div class="row between" id="bar">
+<button id="loop" aria-pressed="false">Loop</button>
+<select aria-label="Playback speed" id="rate"><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+<select aria-label="Gap between recordings" id="gap"><option value="0">No gap</option><option value="500">0.5s gap</option><option value="1000">1s gap</option><option value="2000">2s gap</option></select>
+</div>
+</header>
+<section id="list" aria-label="Recordings"></section>
+<footer>
+<p id="error" role="alert"></p>
+<div class="row between"><small id="stats"></small><button id="retry" hidden>Retry save</button><button id="discard" hidden>Discard draft</button></div>
+<div class="row"><button id="record" class="record primary">● Phone Mic</button><button id="import">Import audio</button></div>
+<input hidden id="capture" type="file" accept="audio/*" capture>
+<input hidden id="picker" type="file" accept="audio/*,.m4a,.webm,.ogg,.wav,.mp3,.3gp">
+</footer>
+</main>
+<dialog id="edit">
+<h1 id="heading"></h1>
+<input type="text" id="name" maxlength="80" aria-label="Recording title">
+<div class="row"><button id="cancel">Cancel</button><button class="primary" id="confirm">Save</button></div>
+</dialog>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let state = {schemaVersion:2, clips:[], loop:false, rate:1, gap:0};
+let ctx, source, buffer, current, started, offset=0, token=0, timer, dirty=false, busy=false, loading=true, pendingFile=null;
+const clock = seconds => Math.floor(seconds/60)+":"+String(Math.floor(seconds%60)).padStart(2,"0");
+const active = () => state.clips.find(c=>c.id===current);
+const position = () => source ? Math.min(buffer.duration,offset+(ctx.currentTime-started)*state.rate) : offset;
+function error(message){ $("error").textContent=String(message||""); }
+function tick(){
+  const duration=buffer?.duration||active()?.duration||0;
+  $("time").textContent=clock(position())+" / "+clock(duration);
+  if (!$("seek").matches(":active")) $("seek").value=duration ? Math.round(position()/duration*1000) : 0;
+}
+function stop(reset=false){
+  clearTimeout(timer);
+  timer=null;
+  token++;
+  offset=position();
+  if(source){ source.onended=null; source.stop(); source.disconnect(); source=null; }
+  if(reset){ current=null; buffer=null; offset=0; }
+}
+function start(){
+  const node=ctx.createBufferSource();
+  node.buffer=buffer;
+  node.playbackRate.value=state.rate;
+  node.connect(ctx.destination);
+  if(offset>=buffer.duration) offset=0;
+  started=ctx.currentTime;
+  source=node;
+  node.onended=()=>{
+    if(source!==node)return;
+    source=null;
+    offset=buffer.duration;
+    const i=state.clips.indexOf(active())+1;
+    if(i>=state.clips.length&&!state.loop){ stop(true); render(); return; }
+    timer=setTimeout(()=>play(state.clips[i%state.clips.length]),state.gap);
+    render();
+  };
+  node.start(0,offset);
+  render();
+}
+async function play(clip){
+  if(!clip)return;
+  stop(clip.id!==current);
+  const request=token;
+  current=clip.id;
+  render();
+  if(!dirty)error("");
+  try{
+    ctx ||= new AudioContext();
+    await ctx.resume();
+    if(request!==token)return;
+    if(!buffer){
+      const blob=await AppLab.attachments.get(clip.recording);
+      if(request!==token)return;
+      const decoded=await ctx.decodeAudioData(await blob.arrayBuffer());
+      if(request!==token)return;
+      buffer=decoded;
+    }
+    start();
+  }catch(e){if(request===token){stop(true);render();error("Playback failed: "+e.message);}}
+}
+function skip(step){
+  const i=state.clips.indexOf(active());
+  play(state.clips[(Math.max(0,i)+step+state.clips.length)%state.clips.length]);
+}
+function button(label,fn,disabled=false){
+  const b=document.createElement("button");
+  b.textContent=label;b.type="button";b.onclick=fn;b.disabled=disabled;
+  return b;
+}
+function render(){
+  const clips=state.clips;
+  $("list").replaceChildren();
+  $("title").textContent=active()?.title||"Your playlist";
+  $("loop").setAttribute("aria-pressed",String(state.loop));
+  $("rate").value=state.rate;
+  $("gap").value=state.gap;
+  $("stats").textContent=clips.length+(clips.length===1?" clip · ":" clips · ")+(clips.reduce((n,c)=>n+c.recording.size,0)/1048576).toFixed(2)+" MiB"+(dirty?" · Not saved":"");
+  $("retry").hidden=!dirty;
+  $("discard").hidden=!pendingFile;
+  $("discard").disabled=busy;
+  for(const id of ["record","import","retry","rate","gap","loop"]) $(id).disabled=busy||loading||((id==="record"||id==="import")&&dirty);
+  for(const id of ["play","prev","next"]) $(id).disabled=!clips.length;
+  $("play").textContent=source||timer?"Pause":active()?"Resume":"Play all";
+  $("seek").disabled=!buffer;
+  if(!clips.length)$("list").append(Object.assign(document.createElement("p"),{id:"empty",textContent:"Tap Phone Mic to record, or import an audio file. Up to 5 MiB per clip."}));
+  clips.forEach((clip,i)=>{
+    const row=document.createElement("article");
+    row.className="row"+(clip.id===current?" active":"");
+    const name=button((clip.id===current&&source?"Ⅱ ":"▶ ")+clip.title,()=>{
+      if(clip.id===current&&source){stop();render();}else play(clip);
+    });
+    name.className="name";
+    const length=document.createElement("small");
+    length.textContent=clock(clip.duration);
+    const actions=document.createElement("div");
+    actions.className="row";
+    function move(step){
+      const j=state.clips.indexOf(clip);
+      state.clips.splice(j,1);state.clips.splice(j+step,0,clip);save();
+    }
+    actions.append(button("↑",()=>move(-1),busy||!i),button("↓",()=>move(1),busy||i===clips.length-1),
+      button("Edit",()=>edit(clip,false),busy),button("Delete",()=>edit(clip,true),busy));
+    row.append(name,length,actions);$("list").append(row);
+  });
+  tick();
+}
+async function save(){
+  busy=true;dirty=true;render();
+  try{
+    if(pendingFile){
+      const recording=await AppLab.attachments.put(pendingFile.file);
+      state.clips.push({id:crypto.randomUUID(),title:pendingFile.title,duration:pendingFile.duration,recording});
+      pendingFile=null;
+    }
+    await AppLab.saveData(state);
+    dirty=false;error("");
+  }catch(e){error("Not saved: "+e.message+" Retry before closing.");}
+  finally{busy=false;render();}
+}
+function edit(clip,del){
+  $("heading").textContent=del?"Remove this clip from the playlist?":"Rename clip";
+  $("name").hidden=del;
+  $("name").value=clip.title;
+  $("confirm").textContent=del?"Remove":"Save";
+  $("confirm").onclick=()=>{
+    if(del){
+      if(current===clip.id)stop(true);
+      state.clips=state.clips.filter(c=>c!==clip);
+    }else{
+      if(!$("name").value.trim())return;
+      clip.title=$("name").value.trim();
+    }
+    $("edit").close();save();
+  };
+  $("edit").showModal();
+}
+async function add(event){
+  const file=event.target.files[0];event.target.value="";
+  if(!file||busy||dirty)return;
+  stop(true);busy=true;render();
+  try{
+    if(!file.size||file.size>5242880)throw new Error("Choose a nonempty clip up to 5 MiB.");
+    ctx ||= new AudioContext();
+    const decoded=await ctx.decodeAudioData(await file.arrayBuffer());
+    pendingFile={file,duration:decoded.duration,title:file.name.replace(/\.[^.]+$/,"")||"Clip "+(state.clips.length+1)};
+    await save();
+  }catch(e){error("Could not import: "+e.message+" Try an M4A or MP3 file.");}
+  finally{busy=false;render();}
+}
+function load(data){
+  if(data===null){stop(true);state={schemaVersion:2,clips:[],loop:false,rate:1,gap:0};return;}
+  if(data?.schemaVersion!==2||!Array.isArray(data.clips)||!data.clips.every(c=>c?.recording?.$appLabAttachment===1&&typeof c.title==="string")){
+    throw new Error("This playlist uses the old format. Create a fresh app for this version, or back up your data and set Data to null.");
+  }
+  stop(true);state=data;
+}
+$("play").onclick=()=>{if(source||timer){stop();render();}else play(active()||state.clips[0]);};
+$("prev").onclick=()=>skip(-1);
+$("next").onclick=()=>skip(1);
+$("seek").onchange=()=>{if(buffer){const resume=!!source;stop();offset=buffer.duration*Number($("seek").value)/1000;if(resume)start();else tick();}};
+$("rate").onchange=()=>{const resume=!!source;stop();state.rate=Number($("rate").value);if(resume)start();save();};
+$("gap").onchange=()=>{state.gap=Number($("gap").value);save();};
+$("loop").onclick=()=>{state.loop=!state.loop;save();};
+$("record").onclick=()=>$("capture").click();
+$("import").onclick=()=>$("picker").click();
+$("capture").onchange=$("picker").onchange=add;
+$("retry").onclick=save;
+$("discard").onclick=()=>{pendingFile=null;dirty=false;error("");render();};
+setInterval(tick,200);
+(async()=>{
+  try{
+    if(!window.AppLab?.attachments)throw new Error("Update App Lab to a version with attachments.");
+    load(await AppLab.getData(null));
+    loading=false;
+    AppLab.onDataChange(data=>{
+      if(dirty||busy||$("edit").open){error("Remote edit received. Reopen after saving to check changes.");return;}
+      try{load(data);render();}catch(e){error(e.message);}
+    });
+  }catch(e){error(e.message);}
+  render();
+})();
+</script>
+</body>
+</html>

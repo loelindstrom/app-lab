@@ -1,0 +1,12 @@
+{
+  "appLabAttachmentObjects": {
+    "$roomId": {
+      ".write": "auth != null && !newData.exists() && root.child('appLabOwners').child(auth.uid).child('owner').val() === true",
+      "$id": {
+        ".read": "auth != null && root.child('appLabSyncRooms').child($roomId).exists() && (root.child('appLabOwners').child(auth.uid).child('owner').val() === true || root.child('appLabRoomMembers').child($roomId).child(auth.uid).child('member').val() === true)",
+        ".write": "auth != null && root.child('appLabSyncRooms').child($roomId).exists() && !data.exists() && newData.exists() && (root.child('appLabOwners').child(auth.uid).child('owner').val() === true || root.child('appLabRoomMembers').child($roomId).child(auth.uid).child('member').val() === true)",
+        ".validate": "$id.matches(/^[a-f0-9]{64}$/) && newData.isString() && newData.val().length <= 7000000"
+      }
+    }
+  }
+}

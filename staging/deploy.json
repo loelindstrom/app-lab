@@ -2,8 +2,8 @@
   "target": "staging",
   "version": null,
   "ref": "HEAD",
-  "commit": "67e5e1a516f227517ee00c14140b9b29ca869677",
-  "shortCommit": "67e5e1a516f2",
-  "deployedAt": "2026-11-09T06:43:24Z",
+  "commit": "952d60c65559aa58b99d4b497a069e87985e9c21",
+  "shortCommit": "952d60c65559",
+  "deployedAt": "2026-12-27T13:49:03Z",
   "base": "/app-lab/staging/"
 }
